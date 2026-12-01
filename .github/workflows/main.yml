@@ -1,0 +1,42 @@
+name: Build MobileGlues (aarch64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Build inside Debian bookworm
+        run: |
+          cat > build-mg.sh <<'EOF'
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              build-essential cmake ninja-build git ca-certificates python3
+          B=/build; mkdir -p $B
+          fetch() { git init -q "$3"; git -C "$3" remote add origin "$1"
+                    git -C "$3" fetch -q --depth 1 origin "$2"; git -C "$3" checkout -q -f FETCH_HEAD; }
+          fetch https://github.com/MobileGL-Dev/MobileGlues 97558a69157b033b890958b1e49258c5b51a80c6 $B/mg
+          fetch https://github.com/KhronosGroup/Vulkan-Headers d277a0a3cda9c682708c93279f0c72cd6b0ae3f3 $B/vkh
+          for sub in 3rdparty/xxhash 3rdparty/glslang 3rdparty/SPIRV-Cross include/ska; do
+              git -C $B/mg submodule update -q --init --depth 1 "MobileGlues-cpp/$sub"
+          done
+          sed -i 's/#include <format>/#include <ctime>/' \
+              $B/mg/MobileGlues-cpp/gl/random_string_gen.h $B/mg/MobileGlues-cpp/gl/getter.cpp
+          mkdir -p $B/vkvideo; cp -r $B/vkh/include/vk_video $B/vkvideo/
+          cmake -S $B/mg/MobileGlues-cpp -B $B/b -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_FLAGS="-I$B/vkvideo" -DCMAKE_CXX_FLAGS="-I$B/vkvideo"
+          cmake --build $B/b --parallel 2
+          mkdir -p /work/out
+          cp $B/b/libmobileglues.so /work/out/
+          strip --strip-unneeded /work/out/libmobileglues.so
+          objdump -T /work/out/libmobileglues.so | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1 \
+              | tee /work/out/glibc-needed.txt
+          EOF
+          docker run --rm -v "$PWD:/work" debian:bookworm bash /work/build-mg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmobileglues-aarch64
+          path: out/
